@@ -2,6 +2,7 @@
 {% block title %}总览 · 陶艺配温{% endblock %}
 {% block body %}
 <h2>本炉总览</h2>
+{% include "_selection_status.html" %}
 <div class="card">
   <p>
     本炉设温上下限：<span class="range">{{ bounds[0] }}℃ ~ {{ bounds[1] }}℃</span>（整数，含端点）　·

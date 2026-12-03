@@ -2,6 +2,7 @@
 {% block title %}配温方案 · 陶艺配温{% endblock %}
 {% block body %}
 <h2>配温方案：保住必留组且留组数最多</h2>
+{% include "_selection_status.html" %}
 
 <div class="card">
   <p>设温上下限 <span class="range">{{ bounds[0] }}℃ ~ {{ bounds[1] }}℃</span>；
@@ -59,7 +60,12 @@
 {% endif %}
 
 {% if selected_temp is not none %}
+  {% if status.status in ("valid", "stale") %}
   <p class="muted">当前已选设温 {{ selected_temp }}℃，可前往
     <a href="{{ url_for('removals_page') }}">取片清单</a> 核对。</p>
+  {% else %}
+  <p class="muted">原选温 {{ selected_temp }}℃ 已失效，请在上方可行区间内重新选温；
+    重新选温前常规取片清单保持撤下状态。</p>
+  {% endif %}
 {% endif %}
 {% endblock %}

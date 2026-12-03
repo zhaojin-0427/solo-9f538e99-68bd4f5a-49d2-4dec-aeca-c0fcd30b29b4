@@ -9,8 +9,8 @@ from flask import (
 
 from . import db
 from .kiln import (
-    evaluate_groups, removal_plan, recheck_after_removal, run_groups_at, solve,
-    tile_feasible_range,
+    compute_basis, evaluate_groups, removal_plan, recheck_after_removal,
+    run_groups_at, selection_status, solve, tile_feasible_range,
 )
 
 
@@ -31,7 +31,18 @@ def create_app() -> Flask:
         must_keep = json.loads(db.get_setting(conn, "must_keep", "[]"))
         raw_sel = db.get_setting(conn, "selected_temp", "")
         selected_temp = int(raw_sel) if raw_sel else None
-        return conn, tiles, offsets, bounds, must_keep, selected_temp
+        stored_basis = db.get_setting(conn, "selected_basis", "") or None
+        return conn, tiles, offsets, bounds, must_keep, selected_temp, stored_basis
+
+    def current_status(tiles, offsets, bounds, must_keep,
+                       selected_temp, stored_basis):
+        """区间/组状态始终按同一份炉况与取出记录（同一请求快照）计算。"""
+        basis = compute_basis(tiles, offsets, bounds, must_keep)
+        status = selection_status(
+            tiles, offsets, bounds, must_keep,
+            selected_temp, stored_basis, basis,
+        )
+        return basis, status
 
     def parse_offsets(form, layers):
         offsets, errors = {}, []
@@ -49,15 +60,18 @@ def create_app() -> Flask:
     # ---------- 首页：总览 ----------
     @app.route("/")
     def index():
-        conn, tiles, offsets, bounds, must_keep, selected_temp = load_ctx()
+        conn, tiles, offsets, bounds, must_keep, selected_temp, stored_basis = load_ctx()
         info = evaluate_groups(tiles, offsets)
         missing_offsets = sorted({t.layer for t in tiles if t.layer not in offsets})
         logs = db.removal_log(conn)
+        _, status = current_status(
+            tiles, offsets, bounds, must_keep, selected_temp, stored_basis
+        )
         return render_template(
             "index.html",
             info=info, offsets=offsets, bounds=bounds, must_keep=must_keep,
             selected_temp=selected_temp, missing_offsets=missing_offsets,
-            logs=logs, tile_count=len(tiles),
+            logs=logs, tile_count=len(tiles), status=status,
         )
 
     # ---------- 炉况设置 ----------
@@ -114,7 +128,7 @@ def create_app() -> Flask:
     # ---------- 求最优设温区间 ----------
     @app.route("/plan")
     def plan_page():
-        conn, tiles, offsets, bounds, must_keep, selected_temp = load_ctx()
+        conn, tiles, offsets, bounds, must_keep, selected_temp, stored_basis = load_ctx()
         missing = sorted({t.layer for t in tiles if t.layer not in offsets})
         result = None
         if missing:
@@ -122,15 +136,24 @@ def create_app() -> Flask:
         else:
             result = solve(tiles, offsets, bounds, must_keep)
         info = evaluate_groups(tiles, offsets)
+        _, status = current_status(
+            tiles, offsets, bounds, must_keep, selected_temp, stored_basis
+        )
         return render_template(
             "plan.html", result=result, info=info, must_keep=must_keep,
             bounds=bounds, offsets=offsets, selected_temp=selected_temp,
+            status=status,
         )
 
     # ---------- 选温 ----------
     @app.post("/plan/select")
     def select_temp():
-        conn, tiles, offsets, bounds, must_keep, _ = load_ctx()
+        conn, tiles, offsets, bounds, must_keep, _, _ = load_ctx()
+        missing = sorted({t.layer for t in tiles if t.layer not in offsets})
+        if missing:
+            flash("以下层缺少实测温差，无法选温，请先在炉况设置补全："
+                  + "、".join(missing), "error")
+            return redirect(url_for("plan_page"))
         try:
             temp = int(request.form.get("temp", ""))
         except ValueError:
@@ -143,22 +166,41 @@ def create_app() -> Flask:
         if not set(must_keep).issubset(keep):
             flash(f"设温 {temp}℃ 无法保住全部必留组，请在可行区间内选温", "error")
             return redirect(url_for("plan_page"))
+        # 选温以入账时的炉况、试片和取出记录为准，存下依据指纹
+        basis = compute_basis(tiles, offsets, bounds, must_keep)
         db.set_setting(conn, "selected_temp", str(temp))
+        db.set_setting(conn, "selected_basis", basis)
         conn.commit()
-        flash(f"已选设温 {temp}℃，可查看取片清单", "ok")
+        flash(f"已按当前炉况选温 {temp}℃，可查看取片清单", "ok")
         return redirect(url_for("removals_page"))
 
     # ---------- 取片清单 + 取出登记 ----------
     @app.route("/removals", methods=["GET"])
     def removals_page():
-        conn, tiles, offsets, bounds, must_keep, selected_temp = load_ctx()
-        plan = None
+        conn, tiles, offsets, bounds, must_keep, selected_temp, stored_basis = load_ctx()
+        # 区间与组状态按同一份炉况和取出记录计算
+        basis, status = current_status(
+            tiles, offsets, bounds, must_keep, selected_temp, stored_basis
+        )
         warnings = recheck_after_removal(tiles, offsets)
-        if selected_temp is not None:
+        plan = None
+        fallback = None
+        if selected_temp is not None and status["status"] in ("valid", "stale"):
+            # 选温仍成立：按当前依据生成常规取片清单
             plan = removal_plan(tiles, offsets, selected_temp)
+        elif selected_temp is not None:
+            # 选温失效：撤下常规清单，但实际取出仍可照实登记。
+            # 缺片组尚在窑内的试片置顶并默认勾选，其余在窑试片也列出。
+            cascade = {w["group"]: w for w in warnings}
+            fallback = sorted(
+                (t for t in tiles if not t.removed),
+                key=lambda t: (t.group_name not in cascade, t.layer,
+                               t.group_name, t.code),
+            )
         return render_template(
             "removals.html", plan=plan, bounds=bounds, offsets=offsets,
-            selected_temp=selected_temp, warnings=warnings,
+            selected_temp=selected_temp, warnings=warnings, status=status,
+            fallback=fallback,
         )
 
     @app.post("/removals/register")
@@ -177,7 +219,7 @@ def create_app() -> Flask:
             if db.register_removal(conn, tile_id, note=request.form.get("note", "")):
                 count += 1
         conn.commit()
-        # 登记后立即重新核对
+        # 登记后立即按同一份炉况与取出记录重新核对；选温失效/无解期间登记同样保留
         tiles = db.load_tiles(conn)
         warnings = recheck_after_removal(
             tiles, json.loads(db.get_setting(conn, "layer_offsets", "{}"))

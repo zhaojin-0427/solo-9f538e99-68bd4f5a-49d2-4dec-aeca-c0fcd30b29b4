@@ -2,10 +2,13 @@
 {% block title %}取片清单 · 陶艺配温{% endblock %}
 {% block body %}
 <h2>取片清单与实际取出登记</h2>
+{% include "_selection_status.html" %}
 
 {% if selected_temp is none %}
   <div class="card"><p>尚未选温，请到 <a href="{{ url_for('plan_page') }}">配温方案</a> 页选择设温。</p></div>
-{% else %}
+
+{% elif plan %}
+  {# ---------- 选温仍成立（valid / stale）：常规取片清单 ---------- #}
   <div class="card">
     <p>当前设温 <span class="range">{{ plan.temp }}℃</span>（本炉上下限 {{ bounds[0] }}~{{ bounds[1] }}℃）。
        各层实际温度 = 设温 + 层温差。</p>
@@ -45,8 +48,8 @@
         <td>{{ t.group_name }}</td>
         <td>{{ t.glaze }}</td>
         <td>{{ t.layer }}</td>
-        <td>{{ "%+d"|format(offsets[t.layer]) }}℃</td>
-        <td>{{ row.actual_temp }}℃</td>
+        <td>{% if t.layer in offsets %}{{ "%+d"|format(offsets[t.layer]) }}℃{% else %}<span class="pill drop">缺温差</span>{% endif %}</td>
+        <td>{% if row.actual_temp is not none %}{{ row.actual_temp }}℃{% else %}<span class="muted">无法计算</span>{% endif %}</td>
         <td>{{ t.low }}℃ ~ {{ t.high }}℃</td>
         <td>{% if row.in_range %}<span class="pill keep">达标</span>{% else %}<span class="pill drop">不达标</span>{% endif %}</td>
         <td>
@@ -62,6 +65,66 @@
     <p>
       <button type="submit">登记实际取出并重新核对</button>
       <span class="muted">默认勾选当前清单中所有应取且仍在窑的试片，可调整勾选。</span>
+    </p>
+  </form>
+
+{% else %}
+  {# ---------- 选温失效 / 无解：撤下常规清单，实际取出仍可照实登记 ---------- #}
+  <div class="card">
+    <p>原选温 <span class="range">{{ selected_temp }}℃</span> 的常规取片清单已撤下，
+       重新选温前不再按旧温度给出留/取判定。</p>
+    <p class="muted">下表仍可登记<b>实际已经取出</b>的试片；历史取出记录全部保留，
+       可在<a href="{{ url_for('records_page') }}">取出记录</a>页查看。
+       缺片组尚在窑内的试片按规则仍须取出，已置顶并默认勾选。</p>
+  </div>
+
+  {% if warnings %}
+  <div class="flash warn">
+    <strong>重新核对：以下缺片组仍有试片在窑内，按规则这些试片也必须取出。</strong>
+    {% for w in warnings %}
+      <br>· {{ w.group }}：已取 {{ w.removed_count }} 片，在窑 {{ w.inside|length }} 片
+      （{% for t in w.inside %}{{ t.code }}{% if not loop.last %}、{% endif %}{% endfor %}）
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('register') }}">
+    <table>
+      <tr>
+        <th>实际取出</th><th>试片编号</th><th>对照组</th><th>釉色</th><th>层</th>
+        <th>层温差</th><th>可接受温区</th><th>说明</th>
+      </tr>
+      {% set cascade_groups = warnings | map(attribute="group") | list %}
+      {% for t in fallback %}
+      <tr>
+        <td>
+          <input type="checkbox" name="tile_ids" value="{{ t.id }}"
+            {% if t.group_name in cascade_groups %}checked{% endif %}>
+        </td>
+        <td>{{ t.code }}</td>
+        <td>{{ t.group_name }}</td>
+        <td>{{ t.glaze }}</td>
+        <td>{{ t.layer }}</td>
+        <td>{% if t.layer in offsets %}{{ "%+d"|format(offsets[t.layer]) }}℃{% else %}<span class="pill drop">缺温差</span>{% endif %}</td>
+        <td>{{ t.low }}℃ ~ {{ t.high }}℃</td>
+        <td>
+          {% if t.group_name in cascade_groups %}
+            <span class="pill drop">缺片组在窑片，须取出</span>
+          {% else %}
+            <span class="muted">如已实际取出可勾选登记</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" class="muted">窑内已无试片；取出记录均已保留。</td></tr>
+      {% endfor %}
+    </table>
+    <label>登记备注（可选）</label>
+    <input type="text" name="note" style="min-width:320px" placeholder="例如：开窑门第三层取出">
+    <p>
+      <button type="submit">登记实际取出并重新核对</button>
+      <span class="muted">仅登记实际取出事实，不代表任何设温方案；登记后到
+        <a href="{{ url_for('plan_page') }}">配温方案</a> 页重新选温。</span>
     </p>
   </form>
 {% endif %}

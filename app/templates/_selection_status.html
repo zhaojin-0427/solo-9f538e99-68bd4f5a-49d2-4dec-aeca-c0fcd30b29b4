@@ -1,0 +1,20 @@
+{# 选温核对状态：总览/配温/取片三页共用，失效原因保持一致。 #}
+{% if status and status.status == "invalid" %}
+  <div class="flash error">
+    <strong>原选温 {{ selected_temp }}℃ 已失效，常规取片清单已撤下。</strong>
+    <br>失效原因：{{ status.reason }}
+    <br>请在<a href="{{ url_for('plan_page') }}">配温方案</a>页重新选温；
+    已实际取出的试片仍可在<a href="{{ url_for('removals_page') }}">取片清单</a>页照实登记，
+    历史取出记录始终保留。
+  </div>
+{% elif status and status.status == "stale" %}
+  <div class="flash warn">
+    <strong>选温 {{ selected_temp }}℃ 仍在设温上下限内且必留组齐全达标，予以保留；
+    但炉况、试片或取出记录在选温后发生过变化。</strong>
+    <br>{{ status.reason }}。
+  </div>
+{% elif status and status.status == "valid" %}
+  <div class="flash ok">
+    当前选温 <strong>{{ selected_temp }}℃</strong> 已按当前炉况与取出记录核对通过。
+  </div>
+{% endif %}
